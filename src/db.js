@@ -12,7 +12,7 @@ const pool = connectionString
               connectionString.includes('127.0.0.1')
             ? false
             : { rejectUnauthorized: false },
-      max: 5, // Keep light for Render free PostgreSQL tier
+      max: 5,
       idleTimeoutMillis: 30000,
       connectionTimeoutMillis: 15000,
     })
@@ -35,20 +35,19 @@ function buildAdminPermissions() {
   };
 }
 
-function buildAdminUser({
-  id = 'u_admin',
-  name = process.env.ADMIN_NAME || 'Admin',
-  phone = process.env.ADMIN_PHONE || '',
-  pin = process.env.ADMIN_PIN || '1234',
-} = {}) {
-  const cleanPin = String(pin).trim();
+function buildAdminUser({ id = 'u_admin', name, phone = '', pin }) {
+  const cleanName = String(name || '').trim();
+  const cleanPin = String(pin || '').trim();
+  if (!cleanName) {
+    throw new Error('Admin name is required');
+  }
   if (!/^\d{4}$/.test(cleanPin)) {
     throw new Error('ADMIN_PIN must be a 4-digit numeric PIN');
   }
   return {
     id,
-    name: String(name).trim() || 'Admin',
-    phone: String(phone).trim(),
+    name: cleanName,
+    phone: String(phone || '').trim(),
     pin: cleanPin,
     role: 'admin',
     permissions: buildAdminPermissions(),
@@ -56,11 +55,11 @@ function buildAdminUser({
   };
 }
 
-function buildInitialSnapshot(adminUser) {
+function buildEmptySnapshot(users = [], phone = '') {
   return {
     settings: {
       businessName: process.env.BUSINESS_NAME || 'Shuttering MGMT',
-      businessPhone: adminUser.phone || '',
+      businessPhone: phone,
       businessAddress: '',
       language: 'en',
       workStartHour: 9,
@@ -68,8 +67,8 @@ function buildInitialSnapshot(adminUser) {
       morningReturnCutoffHour: 11,
       morningReturnCutoffMinute: 0,
     },
-    users: [adminUser],
-    currentUserId: adminUser.id,
+    users,
+    currentUserId: users.length ? users[0].id : null,
     assets: [],
     clients: [],
     rentals: [],
@@ -140,7 +139,7 @@ async function mirrorUsers(client, users = []) {
         u.id,
         u.name || 'User',
         u.phone || '',
-        String(u.pin || '1234'),
+        String(u.pin || ''),
         u.role || 'staff',
         JSON.stringify(u.permissions || {}),
         u.active !== false,
@@ -153,66 +152,81 @@ async function mirrorUsers(client, users = []) {
     await client.query('DELETE FROM users WHERE NOT (id = ANY($1::text[]))', [
       validIds,
     ]);
+  } else {
+    await client.query('DELETE FROM users');
   }
 }
 
-async function bootstrapAdmin({ forceReset = false } = {}) {
+async function hasAnyAdmin() {
+  const res = await pool.query(
+    `SELECT COUNT(*)::int AS cnt FROM users WHERE role = 'admin' AND active = TRUE`
+  );
+  return res.rows[0].cnt > 0;
+}
+
+/**
+ * Ensures workspace_state exists.
+ * - If ADMIN_PIN env var is explicitly provided on Render, bootstraps that Admin.
+ * - Otherwise leaves users empty so the owner creates their Admin right inside the app!
+ */
+async function ensureWorkspace({ forceReset = false, name, phone, pin } = {}) {
   const client = await pool.connect();
   try {
     await client.query('BEGIN');
-
-    const adminUser = buildAdminUser();
     const res = await client.query(
-      `SELECT data, version, updated_at FROM workspace_state WHERE id = 'main' FOR UPDATE`
+      `SELECT data, version FROM workspace_state WHERE id = 'main' FOR UPDATE`
     );
 
+    const envPin = String(pin ?? process.env.ADMIN_PIN ?? '').trim();
+    const envName = String(name ?? process.env.ADMIN_NAME ?? 'Admin').trim();
+    const envPhone = String(phone ?? process.env.ADMIN_PHONE ?? '').trim();
+    const shouldCreateFromEnv = /^\d{4}$/.test(envPin);
+
     if (res.rowCount === 0) {
-      const initial = buildInitialSnapshot(adminUser);
+      const users = shouldCreateFromEnv
+        ? [buildAdminUser({ name: envName, phone: envPhone, pin: envPin })]
+        : [];
+      const initial = buildEmptySnapshot(users, envPhone);
       await client.query(
-        `
-        INSERT INTO workspace_state (id, data, version, updated_at)
-        VALUES ('main', $1::jsonb, 1, NOW());
-        `,
+        `INSERT INTO workspace_state (id, data, version, updated_at) VALUES ('main', $1::jsonb, 1, NOW())`,
         [JSON.stringify(initial)]
       );
-      await mirrorUsers(client, initial.users);
+      await mirrorUsers(client, users);
       await client.query(
-        `INSERT INTO sync_log (version, summary) VALUES (1, 'Initial deploy: admin bootstrapped')`
+        `INSERT INTO sync_log (version, summary) VALUES (1, $1)`,
+        [
+          users.length
+            ? `Initial deploy: admin "${envName}" created from env`
+            : 'Initial deploy: waiting for first-time admin setup',
+        ]
       );
-      console.log(`Bootstrapped initial admin user "${adminUser.name}" (${adminUser.id})`);
-    } else if (forceReset) {
+      console.log(
+        users.length
+          ? `Bootstrapped admin "${envName}" from env.`
+          : 'No ADMIN_PIN env var set. Ready for first-time Admin setup in app.'
+      );
+    } else if (forceReset && shouldCreateFromEnv) {
       const current = res.rows[0].data || {};
       const users = Array.isArray(current.users) ? [...current.users] : [];
-      const adminIdx = users.findIndex((u) => u.id === 'u_admin' || u.role === 'admin');
-      if (adminIdx >= 0) {
-        users[adminIdx] = {
-          ...users[adminIdx],
-          name: adminUser.name,
-          phone: adminUser.phone,
-          pin: adminUser.pin,
-          role: 'admin',
-          permissions: buildAdminPermissions(),
-          active: true,
-        };
+      const adminUser = buildAdminUser({ name: envName, phone: envPhone, pin: envPin });
+      const idx = users.findIndex((u) => u && (u.id === 'u_admin' || u.role === 'admin'));
+      if (idx >= 0) {
+        users[idx] = { ...users[idx], ...adminUser, id: users[idx].id };
       } else {
         users.unshift(adminUser);
       }
       const next = { ...current, users };
       const nextVersion = Number(res.rows[0].version) + 1;
       await client.query(
-        `
-        UPDATE workspace_state
-        SET data = $1::jsonb, version = $2, updated_at = NOW()
-        WHERE id = 'main';
-        `,
+        `UPDATE workspace_state SET data = $1::jsonb, version = $2, updated_at = NOW() WHERE id = 'main'`,
         [JSON.stringify(next), nextVersion]
       );
       await mirrorUsers(client, users);
       await client.query(
-        `INSERT INTO sync_log (version, summary) VALUES ($1, 'Admin reset via env/script')`,
+        `INSERT INTO sync_log (version, summary) VALUES ($1, 'Admin created/reset')`,
         [nextVersion]
       );
-      console.log(`Admin account reset for "${adminUser.name}"`);
+      console.log(`Admin account set for "${adminUser.name}".`);
     }
 
     await client.query('COMMIT');
@@ -227,8 +241,9 @@ async function bootstrapAdmin({ forceReset = false } = {}) {
 module.exports = {
   pool,
   initSchema,
-  bootstrapAdmin,
+  ensureWorkspace,
   mirrorUsers,
+  hasAnyAdmin,
   buildAdminUser,
   buildAdminPermissions,
 };

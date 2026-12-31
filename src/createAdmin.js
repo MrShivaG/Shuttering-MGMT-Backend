@@ -1,19 +1,24 @@
+const { initSchema, ensureWorkspace, pool } = require('./db');
 require('dotenv').config();
-const { initSchema, bootstrapAdmin, pool } = require('./db');
 
 /**
  * CLI helper to create or reset the Admin account on Render Shell or locally.
  * Usage:
- *   ADMIN_NAME="Rajesh" ADMIN_PHONE="9829012345" ADMIN_PIN="4567" npm run create-admin
+ *   npm run create-admin "Your Name" "4567" "9829012345"
  */
 async function main() {
   const args = process.argv.slice(2);
-  if (args[0]) process.env.ADMIN_NAME = args[0];
-  if (args[1]) process.env.ADMIN_PIN = args[1];
-  if (args[2]) process.env.ADMIN_PHONE = args[2];
+  const name = args[0] || process.env.ADMIN_NAME;
+  const pin = args[1] || process.env.ADMIN_PIN;
+  const phone = args[2] || process.env.ADMIN_PHONE || '';
+
+  if (!name || !pin) {
+    console.error('Usage: npm run create-admin "Your Name" "4567" "9829012345"');
+    process.exit(1);
+  }
 
   await initSchema();
-  await bootstrapAdmin({ forceReset: true });
+  await ensureWorkspace({ forceReset: true, name, pin, phone });
   console.log('Done! Admin account is ready.');
   await pool.end();
 }
