@@ -7,6 +7,7 @@ const {
   ensureWorkspace,
   mirrorUsers,
   hasAnyAdmin,
+  isValidPin,
 } = require('./db');
 
 const app = express();
@@ -127,8 +128,8 @@ app.post('/api/admin/setup', requireApiKey, requireDb, async (req, res) => {
     if (!name || !String(name).trim()) {
       return res.status(400).json({ ok: false, error: 'Admin name is required' });
     }
-    if (!/^\d{4}$/.test(String(pin || '').trim())) {
-      return res.status(400).json({ ok: false, error: 'PIN must be 4 digits' });
+    if (!isValidPin(pin)) {
+      return res.status(400).json({ ok: false, error: 'PIN must be 4 to 12 digits' });
     }
 
     await ensureWorkspace({
@@ -168,8 +169,8 @@ app.post('/api/auth/login', requireApiKey, requireDb, async (req, res) => {
   try {
     const { userId, identifier, pin } = req.body || {};
     const cleanPin = String(pin || '').trim();
-    if (!/^\d{4}$/.test(cleanPin)) {
-      return res.status(401).json({ ok: false, error: 'Invalid PIN' });
+    if (!isValidPin(cleanPin)) {
+      return res.status(401).json({ ok: false, error: 'Invalid PIN format (4-12 digits)' });
     }
 
     const r = await pool.query(

@@ -35,14 +35,18 @@ function buildAdminPermissions() {
   };
 }
 
+function isValidPin(pin) {
+  return /^\d{4,12}$/.test(String(pin || '').trim());
+}
+
 function buildAdminUser({ id = 'u_admin', name, phone = '', pin }) {
   const cleanName = String(name || '').trim();
   const cleanPin = String(pin || '').trim();
   if (!cleanName) {
     throw new Error('Admin name is required');
   }
-  if (!/^\d{4}$/.test(cleanPin)) {
-    throw new Error('ADMIN_PIN must be a 4-digit numeric PIN');
+  if (!isValidPin(cleanPin)) {
+    throw new Error('ADMIN_PIN must be 4 to 12 digits');
   }
   return {
     id,
@@ -180,7 +184,7 @@ async function ensureWorkspace({ forceReset = false, name, phone, pin } = {}) {
     const envPin = String(pin ?? process.env.ADMIN_PIN ?? '').trim();
     const envName = String(name ?? process.env.ADMIN_NAME ?? 'Admin').trim();
     const envPhone = String(phone ?? process.env.ADMIN_PHONE ?? '').trim();
-    const shouldCreateFromEnv = /^\d{4}$/.test(envPin);
+    const shouldCreateFromEnv = isValidPin(envPin);
 
     if (res.rowCount === 0) {
       const users = shouldCreateFromEnv
@@ -244,6 +248,7 @@ module.exports = {
   ensureWorkspace,
   mirrorUsers,
   hasAnyAdmin,
+  isValidPin,
   buildAdminUser,
   buildAdminPermissions,
 };
